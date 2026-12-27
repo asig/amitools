@@ -297,6 +297,18 @@ class ADFSDir(ADFSNode):
         # -> only one UserDirBlock
         return 1
 
+    def _chain_slot(self, hash_key, blk_num):
+        """find where blk_num belongs in a hash chain. FFS expects a chain to
+        be in ascending block order. Return the position in the chain, the
+        node before it (None for the head) and the block number after it."""
+        chain = self.name_hash[hash_key]
+        pos = 0
+        while pos < len(chain) and chain[pos].block.blk_num < blk_num:
+            pos += 1
+        prev = chain[pos - 1] if pos > 0 else None
+        next_blk = chain[pos].block.blk_num if pos < len(chain) else 0
+        return pos, prev, next_blk
+
     def _create_node(self, node, name, meta_info, update_ts=True):
         self.ensure_entries()
         self.check_entries()
@@ -339,11 +351,6 @@ class ADFSDir(ADFSNode):
             extra_comment = None
         # calc hash index of name
         fn_hash = fn.hash(hash_size=self.hash_size)
-        hash_chain = self.name_hash[fn_hash]
-        if len(hash_chain) == 0:
-            hash_chain_blk = 0
-        else:
-            hash_chain_blk = hash_chain[0].block.blk_num
 
         # return the number of blocks required to create this node
         num_blks = node.blocks_get_create_num()
@@ -355,9 +362,12 @@ class ADFSDir(ADFSNode):
                 NO_FREE_BLOCKS, node=self, file_name=name, extra="want %d" % num_blks
             )
 
-        # nothing links the node until my hash table is written: up to then,
-        # a failure takes its dircache record out again and then releases
-        # all blocks taken for it
+        # the header of the new node is the first free block
+        pos, prev, hash_chain_blk = self._chain_slot(fn_hash, free_blks[0])
+
+        # nothing links the node until my hash table or its predecessor is
+        # written: up to then, a failure takes its dircache record out again
+        # and then releases all blocks taken for it
         old_hash_blk = self.block.hash_table[fn_hash]
         old_extension = self.block.extension
         record = None
@@ -390,12 +400,24 @@ class ADFSDir(ADFSNode):
                         NO_FREE_BLOCKS, node=self, file_name=name, extra="want dcache"
                     )
 
-            # update my dir
-            self.block.hash_table[fn_hash] = new_blk
-            self.block.write()
+            # link the node: from my hash table or from its predecessor
+            if prev is None:
+                self.block.hash_table[fn_hash] = new_blk
+                self.block.write()
+            else:
+                prev.block.hash_chain = new_blk
+                prev.block.write()
+                if self.block.extension != old_extension:
+                    self.block.write()
         except Exception:
             # my block on disk is as it was
             self.block.hash_table[fn_hash] = old_hash_blk
+            if prev is not None and prev.block.hash_chain == free_blks[0]:
+                prev.block.hash_chain = hash_chain_blk
+                try:
+                    prev.block.write()
+                except Exception:
+                    pass
             blk_nums = free_blks[:]
             if node.comment_blk_num != 0:
                 blk_nums.append(node.comment_blk_num)
@@ -413,7 +435,7 @@ class ADFSDir(ADFSNode):
             raise
 
         # add node
-        self.name_hash[fn_hash].insert(0, node)
+        self.name_hash[fn_hash].insert(pos, node)
         self.entries.append(node)
 
         # update time stamps
@@ -640,15 +662,12 @@ class ADFSDir(ADFSNode):
     def _link_node(self, node, fn):
         """link node into my hash chain under the name in fn, and refresh its
         header and in-memory name/parent. The node header is written first,
-        pointing at the chain head, then my hash table. A failed write is
-        undone here."""
+        pointing at its successor, then my hash table or its predecessor. A
+        failed write is undone here."""
         name = fn.get_name()
         hash_key = fn.hash(hash_size=self.hash_size)
         chain = self.name_hash[hash_key]
-        if len(chain) == 0:
-            hash_chain_blk = 0
-        else:
-            hash_chain_blk = chain[0].block.blk_num
+        pos, prev, hash_chain_blk = self._chain_slot(hash_key, node.block.blk_num)
         old_name = node.block.name
         old_parent = node.block.parent
         old_hash_chain = node.block.hash_chain
@@ -662,13 +681,22 @@ class ADFSDir(ADFSNode):
             node.block.parent = old_parent
             node.block.hash_chain = old_hash_chain
             raise
-        old_head = self.block.hash_table[hash_key]
-        self.block.hash_table[hash_key] = node.block.blk_num
+        if prev is None:
+            link_blk = self.block
+            old_link = self.block.hash_table[hash_key]
+            self.block.hash_table[hash_key] = node.block.blk_num
+        else:
+            link_blk = prev.block
+            old_link = prev.block.hash_chain
+            prev.block.hash_chain = node.block.blk_num
         try:
-            self.block.write()
+            link_blk.write()
         except Exception:
-            # my block on disk is as it was; put the node's header back, too
-            self.block.hash_table[hash_key] = old_head
+            # the linking block is as it was; put the node's header back, too
+            if prev is None:
+                self.block.hash_table[hash_key] = old_link
+            else:
+                prev.block.hash_chain = old_link
             node.block.name = old_name
             node.block.parent = old_parent
             node.block.hash_chain = old_hash_chain
@@ -677,7 +705,7 @@ class ADFSDir(ADFSNode):
             except Exception:
                 pass
             raise
-        chain.insert(0, node)
+        chain.insert(pos, node)
         self.entries.append(node)
         node.rename(name, self)
 
