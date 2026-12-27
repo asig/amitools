@@ -26,7 +26,15 @@ def _names(directory):
 
 
 @pytest.fixture(
-    params=[dostype.DOS1, dostype.DOS3, dostype.DOS5], ids=["ffs", "intl", "dircache"]
+    params=[
+        dostype.DOS0,
+        dostype.DOS1,
+        dostype.DOS2,
+        dostype.DOS3,
+        dostype.DOS4,
+        dostype.DOS5,
+    ],
+    ids=["ofs", "ffs", "ofs-intl", "intl", "ofs-dircache", "dircache"],
 )
 def volume(request, tmp_path):
     blkdev = ADFBlockDevice(str(tmp_path / "disk.adf"))
