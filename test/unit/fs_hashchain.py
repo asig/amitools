@@ -3,6 +3,7 @@ import pytest
 from amitools.fs.adfs_volume import ADFSVolume
 from amitools.fs.blkdev.adf_block_device import ADFBlockDevice
 from amitools.fs import dostype
+from amitools.fs.filename import FileName
 from amitools.fs.fs_string import FSString
 
 # more names than the 72 hash slots, so chains must collide
@@ -83,3 +84,60 @@ def fs_hashchain_rename_keeps_chains_sorted_test(volume):
     vol = _reopen(volume)
     _assert_sorted(vol, vol.get_root_dir())
     assert len(_names(vol.get_root_dir())) == len(NAMES)
+
+
+def fs_hashchain_create_prev_write_failure_no_retry_test(volume, monkeypatch):
+    root = volume.get_root_dir()
+    for name in NAMES:
+        root.create_file(FSString(name), b"x")
+    root.ensure_entries()
+
+    candidate = None
+    prev = None
+    for i in range(100):
+        name = "new%03d" % i
+        fn = FileName(FSString(name), is_intl=volume.is_intl, is_longname=volume.is_longname)
+        if fn.is_valid():
+            hash_key = fn.hash(hash_size=root.hash_size)
+            chain = root.name_hash[hash_key]
+            if len(chain) > 1:
+                _, prev, _ = root._chain_slot(hash_key, 10000)
+                if prev is not None:
+                    candidate = name
+                    break
+    assert candidate is not None
+
+    calls = []
+
+    def failing_write(block):
+        calls.append(block.blk_num)
+        raise IOError("predecessor write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(prev.block), "write", failing_write)
+        with pytest.raises(IOError):
+            root.create_file(FSString(candidate), b"x")
+    assert len(calls) == 1
+
+    vol = _reopen(volume)
+    assert candidate not in _names(vol.get_root_dir())
+
+
+def fs_hashchain_create_directory_write_failure_rolls_back_test(volume, monkeypatch):
+    root = volume.get_root_dir()
+    for name in NAMES:
+        root.create_file(FSString(name), b"x")
+    calls = []
+
+    def failing_write(block):
+        calls.append(block.blk_num)
+        raise IOError("directory write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(root.block), "write", failing_write)
+        with pytest.raises(IOError):
+            root.create_file(FSString("new"), b"x")
+    assert len(calls) == 1
+
+    vol = _reopen(volume)
+    assert "new" not in _names(vol.get_root_dir())

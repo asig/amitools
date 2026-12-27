@@ -371,6 +371,8 @@ class ADFSDir(ADFSNode):
         old_hash_blk = self.block.hash_table[fn_hash]
         old_extension = self.block.extension
         record = None
+        prev_written = False
+        new_blk = free_blks[0]
         try:
             # now create the blocks for this node
             new_blk = node.blocks_create_new(
@@ -386,7 +388,6 @@ class ADFSDir(ADFSNode):
             if self.volume.is_dircache:
                 for dcb, stale in self._dircache_records(new_blk):
                     self._dircache_remove_record(dcb, stale)
-                    old_extension = self.block.extension
                 record = self._dircache_add_entry(
                     name,
                     meta_info,
@@ -407,22 +408,33 @@ class ADFSDir(ADFSNode):
             else:
                 prev.block.hash_chain = new_blk
                 prev.block.write()
-                if self.block.extension != old_extension:
-                    self.block.write()
+                prev_written = True
+                # Always write the directory header in this branch.  Besides
+                # persisting dircache changes, it persists any other fields
+                # prepared before the hash-chain link.
+                self.block.write()
         except Exception:
             # my block on disk is as it was
             self.block.hash_table[fn_hash] = old_hash_blk
-            if prev is not None and prev.block.hash_chain == free_blks[0]:
+            prev_rollback_failed = False
+            if prev_written:
                 prev.block.hash_chain = hash_chain_blk
                 try:
                     prev.block.write()
                 except Exception:
-                    pass
+                    prev_rollback_failed = True
+            elif prev is not None:
+                prev.block.hash_chain = hash_chain_blk
             blk_nums = free_blks[:]
             if node.comment_blk_num != 0:
                 blk_nums.append(node.comment_blk_num)
             if node.is_dir() and node.dcache_blks:
                 blk_nums += [dcb.blk_num for dcb in node.dcache_blks]
+            if prev_rollback_failed:
+                # The predecessor may still point to the new header.  Keep
+                # every allocated block rather than release a block that may
+                # be referenced on disk.
+                raise
             if self.block.extension != old_extension:
                 # the record's dircache block was my first, linked from my
                 # block in memory only
@@ -667,6 +679,12 @@ class ADFSDir(ADFSNode):
         name = fn.get_name()
         hash_key = fn.hash(hash_size=self.hash_size)
         chain = self.name_hash[hash_key]
+        if node in chain:
+            raise FSError(
+                INTERNAL_ERROR,
+                node=self,
+                extra="node already linked in hash chain",
+            )
         pos, prev, hash_chain_blk = self._chain_slot(hash_key, node.block.blk_num)
         old_name = node.block.name
         old_parent = node.block.parent
@@ -703,7 +721,12 @@ class ADFSDir(ADFSNode):
             try:
                 node.block.write()
             except Exception:
-                pass
+                # A disk/header rollback write also failed.  Keep the
+                # in-memory header in sync with the new fields that may
+                # already be on disk instead of claiming an old state.
+                node.block.name = name
+                node.block.parent = self.block.blk_num
+                node.block.hash_chain = hash_chain_blk
             raise
         chain.insert(pos, node)
         self.entries.append(node)
