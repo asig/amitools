@@ -74,6 +74,31 @@ def fs_hashchain_create_in_freed_block_keeps_chains_sorted_test(volume):
     _assert_sorted(vol, vol.get_root_dir())
 
 
+def fs_hashchain_new_directory_keeps_successor_test(volume):
+    root = volume.get_root_dir()
+    target_name = FSString("target")
+    target_hash = FileName(target_name, is_intl=volume.is_intl).hash(
+        hash_size=root.hash_size
+    )
+    name = next(
+        "dir%03d" % i
+        for i in range(1000)
+        if FileName(FSString("dir%03d" % i), is_intl=volume.is_intl).hash(
+            hash_size=root.hash_size
+        )
+        == target_hash
+    )
+    filler = root.create_file(FSString("filler"), b"x")
+    target = root.create_file(target_name, b"x")
+    filler.delete()
+    directory = root.create_dir(FSString(name))
+    assert directory.block.blk_num < target.block.blk_num
+
+    reopened = _reopen(volume).get_root_dir()
+    assert _names(reopened) == sorted([name, "target"])
+    _assert_sorted(volume, reopened)
+
+
 def fs_hashchain_rename_keeps_chains_sorted_test(volume):
     root = volume.get_root_dir()
     for name in NAMES:

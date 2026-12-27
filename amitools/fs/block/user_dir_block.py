@@ -16,6 +16,7 @@ class UserDirBlock(EntryBlock):
             is_sub_type=sub_type,
             is_longname=is_longname,
         )
+        self.preserve_hash_chain = False
 
     def set(self, data):
         self._set_data(data)
@@ -100,12 +101,7 @@ class UserDirBlock(EntryBlock):
         self._write_nac_modts()
         self._put_long(-11, self.real_entry)
         self._put_long(-10, self.next_link)
-        if (
-            getattr(self, "_write_hash_chain", False)
-            or self.sub_type != Block.ST_USERDIR
-        ):
-            pass
-        else:
+        if self.preserve_hash_chain and not self._write_hash_chain:
             data = self.blkdev.read_block(self.blk_num)
             longs = self.block_longs
             self.hash_chain = struct.unpack_from(">I", data, (longs - 4) * 4)[0]
