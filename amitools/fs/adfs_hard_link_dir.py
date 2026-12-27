@@ -61,6 +61,7 @@ class ADFSHardLinkDir(ADFSNode):
             raise FSError(INVALID_USER_DIR_BLOCK, block=blk)
         real = ADFSDir(self.volume, self.parent)
         real.blocks_create_old(blk)
+        real.block.preserve_hash_chain = True
         return real
 
     def get_real_node(self):

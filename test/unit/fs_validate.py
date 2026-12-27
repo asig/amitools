@@ -556,7 +556,7 @@ def fs_validate_entry_invalid_delete_all_test(tmp_path, dos_type, target):
     blkdev, volume = create_volume(image, dos_type)
     volume.create_dir(FSString("dir"))
 
-    # a file in the hash chain of "sub", created first: "sub" heads the
+    # a file in the hash chain of "sub", created after it: "sub" heads the
     # chain and is read before it
     def hash_of(name):
         return FileName(FSString(name), volume.is_intl, volume.is_longname).hash()
@@ -564,8 +564,8 @@ def fs_validate_entry_invalid_delete_all_test(tmp_path, dos_type, target):
     n = 0
     while hash_of("g%d" % n) != hash_of("sub"):
         n += 1
-    volume.write_file(b"g", FSString("dir/g%d" % n))
     volume.create_dir(FSString("dir/sub"))
+    volume.write_file(b"g", FSString("dir/g%d" % n))
     volume.write_file(b"s", FSString("dir/sub/s"))
     order = entry_read_order(volume.get_path_name(FSString("dir")))
     bad = volume.get_path_name(FSString("dir/g%d" % n)).block.blk_num
@@ -799,8 +799,8 @@ def fs_validate_entry_file_blocks_chain_test(tmp_path, dos_type, damage, capsys)
     image = tmp_path / "test.adf"
     blkdev, volume = create_volume(image, dos_type)
     big = hash_mate(volume, "t7", "big")
-    volume.write_file(b"t7", FSString("t7"))
     volume.write_file(b"b" * 60000, FSString(big))
+    volume.write_file(b"t7", FSString("t7"))
     node = volume.get_path_name(FSString(big))
     assert node.block.hash_chain == volume.get_path_name(FSString("t7")).block.blk_num
     hdr_num, list_num = node.block.blk_num, node.ext_blk_nums[0]
@@ -880,7 +880,7 @@ def fs_validate_entry_link_chain_test(tmp_path, dos_type, capsys):
     blkdev, volume = create_volume(image, dos_type)
     names = names_in_rising_slots(volume, 3)
     mate = hash_mate(volume, names[1], "m")
-    for name in [names[0], mate] + names[1:]:
+    for name in names[:2] + [mate] + names[2:]:
         volume.write_file(name.encode(), FSString(name))
     link = volume.get_path_name(FSString(names[1])).block
     assert link.hash_chain == volume.get_path_name(FSString(mate)).block.blk_num
@@ -906,7 +906,7 @@ def fs_validate_entry_chain_loop_test(tmp_path, dos_type, bad, monkeypatch, caps
         if hash_of(volume, "g%d" % n) == hash_of(volume, tail):
             head = "g%d" % n
         n += 1
-    for name in names + [head]:
+    for name in [head] + names:
         volume.write_file(b"x", FSString(name))
     head_num = volume.get_path_name(FSString(head)).block.blk_num
     tail_num = volume.get_path_name(FSString(tail)).block.blk_num

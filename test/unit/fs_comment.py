@@ -1010,8 +1010,8 @@ def fs_dircache_unreadable_header_comment_test(tmp_path, dos_type, op, monkeypat
     image = tmp_path / "test.adf"
     blkdev, volume = create_volume(image, dos_type)
     mate = hash_mate(volume, "f", "t")
-    volume.write_file(b"t", FSString(mate))
     volume.write_file(b"x", FSString("f"))
+    volume.write_file(b"t", FSString(mate))
     volume.create_dir(FSString("D"))
     volume.write_file(b"x", FSString("D/old"))
     path = "D" if op in ("create_in", "delete_in") else "f"

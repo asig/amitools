@@ -95,6 +95,34 @@ def fs_linkdir_read_dos_type_test(tmp_path, dos_type):
     assert node is not None and node.is_dir()
 
 
+def fs_linkdir_metadata_keeps_updated_hash_chain_test(tmp_path):
+    volume, blkdev = make_volume(tmp_path)
+    real = volume.root_dir.create_dir(FSString("realdir"))
+    add_dir_link(volume, blkdev, FSString("dirlink"), real)
+    volume.close()
+
+    volume = reopen(blkdev)
+    root = volume.root_dir
+    alias = volume.get_path_name(FSString("dirlink"))
+    target_hash = FileName(FSString("realdir")).hash(hash_size=root.hash_size)
+    name = next(
+        "file%03d" % i
+        for i in range(1000)
+        if FileName(FSString("file%03d" % i)).hash(hash_size=root.hash_size)
+        == target_hash
+    )
+    inserted = root.create_file(FSString(name), b"x")
+    assert real.block.blk_num < inserted.block.blk_num
+    alias.change_protect(15)
+
+    check = reopen(blkdev)
+    assert check.get_path_name(FSString(name)) is not None
+    assert check.get_path_name(FSString("realdir")) is not None
+    check.close()
+    volume.close()
+    blkdev.close()
+
+
 def fs_linkdir_create_refused_test(tmp_path):
     volume, _ = make_volume(tmp_path)
     volume.create_dir(FSString("realdir"))

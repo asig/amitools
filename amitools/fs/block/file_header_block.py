@@ -119,6 +119,19 @@ class FileHeaderBlock(EntryBlock):
             self._put_long(-10, self.next_link)
         else:
             self._read_link_fields()
+        # A real file can be cached separately by a hard-link alias.  Its
+        # hash chain belongs to the directory entry, not to metadata writes
+        # made through that alias.  Chain writes opt in explicitly.
+        if (
+            getattr(self, "_write_hash_chain", False)
+            or self._new_block
+            or self.sub_type != Block.ST_FILE
+        ):
+            pass
+        else:
+            data = self.blkdev.read_block(self.blk_num)
+            longs = self.block_longs
+            self.hash_chain = struct.unpack_from(">I", data, (longs - 4) * 4)[0]
         self._put_long(-4, self.hash_chain)
         self._put_long(-3, self.parent)
         self._put_long(-2, self.extension)
