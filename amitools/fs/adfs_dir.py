@@ -32,6 +32,14 @@ from .fs_string import FSString
 MAX_LINK_DEPTH = 15
 
 
+def _write_hash_chain(block):
+    write_chain = getattr(block, "write_hash_chain", None)
+    if write_chain is not None:
+        write_chain()
+    else:
+        block.write()
+
+
 class ADFSDir(ADFSNode):
     def __init__(self, volume, parent):
         ADFSNode.__init__(self, volume, parent)
@@ -239,6 +247,29 @@ class ADFSDir(ADFSNode):
         if self.entries is None:
             self.read()
 
+    def _recover_after_link_fault(self):
+        """Reload a directory after a failed link and failed rollback.
+
+        The disk may contain the new entry even though this process has not
+        added it to entries or name_hash.  Read the directory header and all
+        entries from disk before any further mutation.
+        """
+        try:
+            self.block.read()
+            if not self.block.valid:
+                raise FSError(
+                    INTERNAL_ERROR,
+                    node=self,
+                    extra="directory header unreadable after rollback failure",
+                )
+        except Exception:
+            self.entries = None
+            self.name_hash = None
+            raise
+        self.entries = None
+        self.name_hash = None
+        self.read()
+
     def get_entries(self):
         self.ensure_entries()
         return self.entries
@@ -408,7 +439,7 @@ class ADFSDir(ADFSNode):
                 self.block.write()
             else:
                 prev.block.hash_chain = new_blk
-                prev.block.write()
+                _write_hash_chain(prev.block)
                 prev_written = True
                 # Always write the directory header in this branch.  Besides
                 # persisting dircache changes, it persists any other fields
@@ -421,7 +452,7 @@ class ADFSDir(ADFSNode):
             if prev_written:
                 prev.block.hash_chain = hash_chain_blk
                 try:
-                    prev.block.write()
+                    _write_hash_chain(prev.block)
                 except Exception:
                     prev_rollback_failed = True
             elif prev is not None:
@@ -435,6 +466,7 @@ class ADFSDir(ADFSNode):
                 # The predecessor may still point to the new header.  Keep
                 # every allocated block rather than release a block that may
                 # be referenced on disk.
+                self._recover_after_link_fault()
                 raise
             if self.block.extension != old_extension:
                 # the record's dircache block was my first, linked from my
@@ -592,7 +624,7 @@ class ADFSDir(ADFSNode):
             link_blk = prev.block
             prev.block.hash_chain = next_blk
         try:
-            link_blk.write()
+            _write_hash_chain(link_blk)
         except Exception:
             if prev is None:
                 self.block.hash_table[hash_key] = node.block.blk_num
@@ -662,7 +694,7 @@ class ADFSDir(ADFSNode):
             old = prev.block.hash_chain
             prev.block.hash_chain = next_blk
         try:
-            link_blk.write()
+            _write_hash_chain(link_blk)
         except Exception:
             if prev is None:
                 self.block.hash_table[hash_key] = old
@@ -694,7 +726,7 @@ class ADFSDir(ADFSNode):
         node.block.parent = self.block.blk_num
         node.block.hash_chain = hash_chain_blk
         try:
-            node.block.write()
+            _write_hash_chain(node.block)
         except Exception:
             node.block.name = old_name
             node.block.parent = old_parent
@@ -709,7 +741,7 @@ class ADFSDir(ADFSNode):
             old_link = prev.block.hash_chain
             prev.block.hash_chain = node.block.blk_num
         try:
-            link_blk.write()
+            _write_hash_chain(link_blk)
         except Exception:
             # the linking block is as it was; put the node's header back, too
             if prev is None:
@@ -720,7 +752,7 @@ class ADFSDir(ADFSNode):
             node.block.parent = old_parent
             node.block.hash_chain = old_hash_chain
             try:
-                node.block.write()
+                _write_hash_chain(node.block)
             except Exception:
                 # A disk/header rollback write also failed.  Keep the
                 # in-memory header in sync with the new fields that may

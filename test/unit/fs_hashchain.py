@@ -123,6 +123,58 @@ def fs_hashchain_create_prev_write_failure_no_retry_test(volume, monkeypatch):
     assert candidate not in _names(vol.get_root_dir())
 
 
+def fs_hashchain_create_double_write_failure_recovers_directory_test(
+    volume, monkeypatch
+):
+    root = volume.get_root_dir()
+    for name in NAMES:
+        root.create_file(FSString(name), b"x")
+    root.ensure_entries()
+
+    candidate = None
+    prev = None
+    for i in range(100):
+        name = "recover%03d" % i
+        fn = FileName(
+            FSString(name),
+            is_intl=volume.is_intl,
+            is_longname=volume.is_longname,
+        )
+        if fn.is_valid():
+            hash_key = fn.hash(hash_size=root.hash_size)
+            chain = root.name_hash[hash_key]
+            if len(chain) > 1:
+                _, prev, _ = root._chain_slot(hash_key, 10000)
+                if prev is not None:
+                    candidate = name
+                    break
+    assert candidate is not None
+
+    prev_calls = 0
+    prev_write = prev.block.write
+
+    def failing_prev_write():
+        nonlocal prev_calls
+        prev_calls += 1
+        if prev_calls == 1:
+            prev_write()
+            return
+        raise IOError("predecessor rollback write failed")
+
+    def failing_directory_write():
+        raise IOError("directory write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prev.block, "write", failing_prev_write)
+        patch.setattr(root.block, "write", failing_directory_write)
+        with pytest.raises(IOError):
+            root.create_file(FSString(candidate), b"x")
+
+    assert candidate in _names(root)
+    vol = _reopen(volume)
+    assert candidate in _names(vol.get_root_dir())
+
+
 def fs_hashchain_create_directory_write_failure_rolls_back_test(volume, monkeypatch):
     root = volume.get_root_dir()
     for name in NAMES:

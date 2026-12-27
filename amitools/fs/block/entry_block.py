@@ -12,6 +12,15 @@ class EntryBlock(Block):
         # owner ids, packed into the long at -49 (uid high, gid low)
         self.uid = 0
         self.gid = 0
+        self._write_hash_chain = False
+
+    def write_hash_chain(self):
+        """Write this entry header including an intentional hash-chain change."""
+        self._write_hash_chain = True
+        try:
+            self.write()
+        finally:
+            self._write_hash_chain = False
 
     def _read_nac_modts(self):
         """Reads the name, comment, and modifcation timestamp"""

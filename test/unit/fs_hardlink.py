@@ -20,6 +20,7 @@ from amitools.fs.fs_error import (
     FSError,
 )
 from amitools.fs.fs_string import FSString
+from amitools.fs.filename import FileName
 from amitools.fs.meta_info import MetaInfo
 from amitools.fs.blkdev.adf_block_device import ADFBlockDevice
 from amitools.fs.block.block import Block
@@ -47,6 +48,11 @@ def raw_link_fields(blkdev, blk_num):
     real = struct.unpack_from(">I", data, (longs - 11) * 4)[0]
     nxt = struct.unpack_from(">I", data, (longs - 10) * 4)[0]
     return sub_type, real, nxt
+
+
+def raw_hash_chain(blkdev, blk_num):
+    data = blkdev.read_block(blk_num)
+    return struct.unpack_from(">I", data, (blkdev.block_longs - 4) * 4)[0]
 
 
 def entries(volume):
@@ -205,6 +211,42 @@ def stale_real_node_write_keeps_chain_test(tmp_path):
     _, _, nxt = raw_link_fields(blkdev, stale.block.blk_num)
     assert nxt == 0
     assert check.get_file_path_name(FSString("t")).block.next_link == 0
+    check.close()
+    blkdev.close()
+
+
+def stale_real_node_write_keeps_hash_chain_test(tmp_path):
+    volume, blkdev = make_volume(tmp_path)
+    volume.write_file(b"data", FSString("t"))
+    target = volume.get_file_path_name(FSString("t"))
+    target_num = target.block.blk_num
+    volume.create_hard_link(FSString("l"), target)
+    volume.close()
+
+    check = reopen(blkdev)
+    stale = check.get_link_path_name(FSString("l")).get_real_node()
+    assert stale.block.blk_num == target_num
+    assert raw_hash_chain(blkdev, target_num) == 0
+
+    root = check.get_root_dir()
+    root.ensure_entries()
+    target_fn = FileName(FSString("t"), is_intl=check.is_intl, is_longname=check.is_longname)
+    target_hash = target_fn.hash(hash_size=root.hash_size)
+    candidate = None
+    for i in range(1000):
+        name = "collision%03d" % i
+        fn = FileName(FSString(name), is_intl=check.is_intl, is_longname=check.is_longname)
+        if fn.is_valid() and fn.hash(hash_size=root.hash_size) == target_hash:
+            candidate = name
+            break
+    assert candidate is not None
+
+    root.create_file(FSString(candidate), b"x")
+    candidate_num = check.get_file_path_name(FSString(candidate)).block.blk_num
+    assert raw_hash_chain(blkdev, target_num) == candidate_num
+
+    stale.change_meta_info(MetaInfo(protect=0, comment=FSString("changed")))
+    assert raw_hash_chain(blkdev, target_num) == candidate_num
     check.close()
     blkdev.close()
 
