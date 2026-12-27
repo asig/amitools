@@ -109,12 +109,12 @@ def fs_hashchain_create_prev_write_failure_no_retry_test(volume, monkeypatch):
 
     calls = []
 
-    def failing_write(block):
-        calls.append(block.blk_num)
+    def failing_write():
+        calls.append(prev.block.blk_num)
         raise IOError("predecessor write failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(type(prev.block), "write", failing_write)
+        patch.setattr(prev.block, "write", failing_write)
         with pytest.raises(IOError):
             root.create_file(FSString(candidate), b"x")
     assert len(calls) == 1

@@ -388,6 +388,7 @@ class ADFSDir(ADFSNode):
             if self.volume.is_dircache:
                 for dcb, stale in self._dircache_records(new_blk):
                     self._dircache_remove_record(dcb, stale)
+                    old_extension = self.block.extension
                 record = self._dircache_add_entry(
                     name,
                     meta_info,
